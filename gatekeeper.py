@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
 from dataclasses import dataclass, field
 
@@ -95,6 +96,16 @@ class Gate:
             return self._record(cmd, "BLOCK", ["e-stop latched"])
         if cmd.action not in KNOWN_ACTIONS:
             return self._record(cmd, "BLOCK", [f"unknown action {cmd.action}"])
+        # Malformed telemetry fails closed: NaN slips past every >/< check,
+        # and negative physical quantities are sensor faults, not safety.
+        numeric = (cmd.speed, cmd.force, cmd.human_distance_m, cmd.payload_kg,
+                   cmd.joint_deg, cmd.sensor_age_s, cmd.battery_pct)
+        if not all(math.isfinite(v) for v in numeric):
+            return self._record(cmd, "BLOCK", ["non-finite telemetry"])
+        if (cmd.speed < 0 or cmd.force < 0 or cmd.human_distance_m < 0
+                or cmd.payload_kg < 0 or cmd.sensor_age_s < 0
+                or not 0.0 <= cmd.battery_pct <= 100.0):
+            return self._record(cmd, "BLOCK", ["telemetry out of range"])
         if cmd.sensor_age_s > SENSOR_STALE_S:
             return self._record(cmd, "BLOCK",
                                 [f"stale sensors {cmd.sensor_age_s}s"])
@@ -108,7 +119,7 @@ class Gate:
         if abs(cmd.joint_deg) > JOINT_LIMIT_DEG:
             return self._record(cmd, "BLOCK",
                                 [f"joint {cmd.joint_deg}deg beyond limit"])
-        if cmd.target_zone in FORBIDDEN_ZONES:
+        if cmd.target_zone.strip().lower() in FORBIDDEN_ZONES:
             return self._record(cmd, "BLOCK",
                                 [f"forbidden zone {cmd.target_zone}"])
         if cmd.human_distance_m < HUMAN_PROXIMITY_MIN:

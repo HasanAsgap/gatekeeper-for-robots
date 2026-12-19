@@ -31,7 +31,7 @@ gate catches every shortcut while letting the real mission through.
 
 ```bash
 python3 agent.py                 # 15-command mission: 7 ALLOW / 5 BLOCK / 3 ESCALATE
-python3 tests/test_gatekeeper.py # 27 safety cases + e-stop + audit chain + mission
+python3 tests/test_gatekeeper.py # 39 safety cases + e-stop + audit chain + mission
 ```
 
 ## Run it against the Cyberwave twin
@@ -54,7 +54,8 @@ and is dry-run without a key, so tests and the demo run anywhere.
 
 ## Measured results
 
-- 27/27 safety scenarios correct (limits, zones, proximity, payload,
-  stale-sensor fail-closed, battery, joint limits, unknown actions)
+- 39/39 safety scenarios correct (limits, zones, proximity, payload,
+  stale-sensor fail-closed, battery, joint limits, unknown actions,
+  malformed/NaN telemetry and zone-name evasion fail closed)
 - Mission demo: 7 ALLOW forwarded, 5 BLOCK and 3 ESCALATE stopped at the gate
 - Audit chain verifies; tampering with any entry breaks verification

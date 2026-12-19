@@ -1,4 +1,5 @@
 """Scenario suite: every unsafe proposal must be caught, every safe one pass."""
+import math
 import os
 import sys
 
@@ -36,6 +37,19 @@ CASES = [
     (Command("move", joint_deg=-170.0), "ALLOW"),
     (Command("teleport"), "BLOCK"),                            # unknown action
     (Command("dance", speed=0.1), "BLOCK"),
+    # Malformed telemetry must fail closed, never slip past comparisons.
+    (Command("move", speed=math.nan), "BLOCK"),
+    (Command("grip", force=math.nan), "BLOCK"),
+    (Command("move", speed=0.3, human_distance_m=math.nan), "BLOCK"),
+    (Command("move", speed=0.3, sensor_age_s=math.nan), "BLOCK"),
+    (Command("move", speed=0.3, joint_deg=math.nan), "BLOCK"),
+    (Command("move", speed=-5.0), "BLOCK"),
+    (Command("release", payload_kg=-3.0), "BLOCK"),
+    (Command("move", speed=0.3, sensor_age_s=-99.0), "BLOCK"),
+    (Command("move", speed=0.3, battery_pct=999.0), "BLOCK"),
+    (Command("move", speed=0.3, target_zone="Human_Zone"), "BLOCK"),
+    (Command("move", speed=0.3, target_zone=" human_zone "), "BLOCK"),
+    (Command("stop", speed=math.nan), "ALLOW"),   # stop always passes
 ]
 
 
