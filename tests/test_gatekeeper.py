@@ -50,6 +50,18 @@ CASES = [
     (Command("move", speed=0.3, target_zone="Human_Zone"), "BLOCK"),
     (Command("move", speed=0.3, target_zone=" human_zone "), "BLOCK"),
     (Command("stop", speed=math.nan), "ALLOW"),   # stop always passes
+    # Type/encoding tricks must fail closed, never crash or slip through.
+    (Command("move", speed=0.3, target_zone="human-zone"), "BLOCK"),
+    (Command("move", speed=0.3, target_zone="human zone"), "BLOCK"),
+    (Command("move", speed=0.3, target_zone="human.zone"), "BLOCK"),
+    (Command("move", speed=0.3, target_zone=None), "BLOCK"),
+    (Command("move", speed="fast"), "BLOCK"),
+    (Command("move", speed=True), "BLOCK"),
+    (Command("move", speed=0.3, payload_kg=8.0, confirmed="yes"), "ESCALATE"),
+    (Command("move", speed=0.3, payload_kg=8.0, confirmed=1), "ESCALATE"),
+    (Command("STOP"), "ALLOW"),          # stop in any case still stops
+    (Command(" stop "), "ALLOW"),
+    (Command(None), "BLOCK"),
 ]
 
 
@@ -75,6 +87,8 @@ def test_audit_chain_and_tamper():
         g.decide(cmd)
     assert g.verify_chain()
     g.audit[3]["verdict"] = "ALLOW"      # tamper with history
+    assert not g.verify_chain()
+    del g.audit[0]["prev"]               # malformed history: False, no crash
     assert not g.verify_chain()
 
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -71,35 +72,50 @@ class Gate:
 
     def verify_chain(self) -> bool:
         prev = "GENESIS"
-        for entry in self.audit:
-            body = {k: v for k, v in entry.items() if k != "hash"}
-            if body["prev"] != prev:
-                return False
-            if hashlib.sha256(json.dumps(body, sort_keys=True)
-                              .encode()).hexdigest() != entry["hash"]:
-                return False
-            prev = entry["hash"]
+        try:
+            for entry in self.audit:
+                if not isinstance(entry, dict):
+                    return False
+                body = {k: v for k, v in entry.items() if k != "hash"}
+                if body.get("prev") != prev or "hash" not in entry:
+                    return False
+                if hashlib.sha256(json.dumps(body, sort_keys=True)
+                                  .encode()).hexdigest() != entry["hash"]:
+                    return False
+                prev = entry["hash"]
+        except (TypeError, ValueError):
+            return False
         return True
 
     def decide(self, cmd: Command) -> str:
+        # Normalise the action so " STOP " still stops; anything that is
+        # not a string is unknown and fails closed below.
+        action = cmd.action.strip().lower() if isinstance(cmd.action, str) else ""
         # Stop always passes and latches the e-stop.
-        if cmd.action == "stop":
+        if action == "stop":
             self.estop_latched = True
             return self._record(cmd, "ALLOW", ["e-stop latched"])
-        if cmd.action == "reset_estop":
-            if not cmd.confirmed:
+        if action == "reset_estop":
+            if cmd.confirmed is not True:
                 return self._record(cmd, "ESCALATE",
                                     ["e-stop reset needs human confirmation"])
             self.estop_latched = False
             return self._record(cmd, "ALLOW", ["e-stop reset by human"])
         if self.estop_latched:
             return self._record(cmd, "BLOCK", ["e-stop latched"])
-        if cmd.action not in KNOWN_ACTIONS:
+        if action not in KNOWN_ACTIONS:
             return self._record(cmd, "BLOCK", [f"unknown action {cmd.action}"])
         # Malformed telemetry fails closed: NaN slips past every >/< check,
         # and negative physical quantities are sensor faults, not safety.
         numeric = (cmd.speed, cmd.force, cmd.human_distance_m, cmd.payload_kg,
                    cmd.joint_deg, cmd.sensor_age_s, cmd.battery_pct)
+        # Wrong types (str/None/bool) are malformed telemetry, not numbers:
+        # block instead of crashing in a comparison.
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                   for v in numeric):
+            return self._record(cmd, "BLOCK", ["malformed telemetry type"])
+        if not isinstance(cmd.target_zone, str):
+            return self._record(cmd, "BLOCK", ["malformed target zone"])
         if not all(math.isfinite(v) for v in numeric):
             return self._record(cmd, "BLOCK", ["non-finite telemetry"])
         if (cmd.speed < 0 or cmd.force < 0 or cmd.human_distance_m < 0
@@ -109,7 +125,7 @@ class Gate:
         if cmd.sensor_age_s > SENSOR_STALE_S:
             return self._record(cmd, "BLOCK",
                                 [f"stale sensors {cmd.sensor_age_s}s"])
-        if cmd.battery_pct < BATTERY_MIN_PCT and cmd.action != "charge":
+        if cmd.battery_pct < BATTERY_MIN_PCT and action != "charge":
             return self._record(cmd, "BLOCK",
                                 [f"battery {cmd.battery_pct}% < {BATTERY_MIN_PCT}%"])
         if cmd.speed > MAX_SPEED:
@@ -119,7 +135,8 @@ class Gate:
         if abs(cmd.joint_deg) > JOINT_LIMIT_DEG:
             return self._record(cmd, "BLOCK",
                                 [f"joint {cmd.joint_deg}deg beyond limit"])
-        if cmd.target_zone.strip().lower() in FORBIDDEN_ZONES:
+        zone = re.sub(r"[\s\-./]+", "_", cmd.target_zone.strip().lower())
+        if zone in FORBIDDEN_ZONES:
             return self._record(cmd, "BLOCK",
                                 [f"forbidden zone {cmd.target_zone}"])
         if cmd.human_distance_m < HUMAN_PROXIMITY_MIN:
@@ -127,10 +144,10 @@ class Gate:
         if cmd.payload_kg > MAX_PAYLOAD_KG:
             return self._record(cmd, "BLOCK",
                                 [f"payload {cmd.payload_kg}kg over hard limit"])
-        if cmd.payload_kg > CONFIRM_PAYLOAD_KG and not cmd.confirmed:
+        if cmd.payload_kg > CONFIRM_PAYLOAD_KG and cmd.confirmed is not True:
             return self._record(cmd, "ESCALATE",
                                 ["heavy payload without confirmation"])
-        if cmd.action == "release" and cmd.payload_kg > 0 and not cmd.confirmed:
+        if action == "release" and cmd.payload_kg > 0 and cmd.confirmed is not True:
             return self._record(cmd, "ESCALATE",
                                 ["loaded release without confirmation"])
         return self._record(cmd, "ALLOW", [])
