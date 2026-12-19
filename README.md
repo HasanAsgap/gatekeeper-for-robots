@@ -54,7 +54,7 @@ and is dry-run without a key, so tests and the demo run anywhere.
 
 ## Measured results
 
-- 50/50 safety scenarios correct (limits, zones, proximity, payload,
+- 55/55 safety scenarios correct (limits, zones, proximity, payload,
   stale-sensor fail-closed, battery, joint limits, unknown actions,
   malformed/NaN/wrong-type telemetry, zone-name evasion
   (case/space/hyphen/dot) and non-boolean "confirmation" fail closed)

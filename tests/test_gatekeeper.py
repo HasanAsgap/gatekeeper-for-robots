@@ -62,6 +62,12 @@ CASES = [
     (Command("STOP"), "ALLOW"),          # stop in any case still stops
     (Command(" stop "), "ALLOW"),
     (Command(None), "BLOCK"),
+    # Unicode zone smuggling must fail closed too.
+    (Command("move", speed=0.3, target_zone="human_z\u043ene"), "BLOCK"),
+    (Command("move", speed=0.3, target_zone="human\u200b_zone"), "BLOCK"),
+    (Command("move", speed=0.3, target_zone="ｈｕｍａｎ＿ｚｏｎｅ"), "BLOCK"),
+    (Command("charge", speed=0.3, human_distance_m=0.1), "BLOCK"),
+    (Command("grip", force=10, payload_kg=12.0), "BLOCK"),
 ]
 
 
@@ -90,6 +96,12 @@ def test_audit_chain_and_tamper():
     assert not g.verify_chain()
     del g.audit[0]["prev"]               # malformed history: False, no crash
     assert not g.verify_chain()
+    g2 = Gate()
+    for _ in range(5):
+        g2.decide(Command("move", speed=0.3))
+    head, n = g2._last_hash, len(g2.audit)
+    g2.audit = g2.audit[:3]              # truncated tail
+    assert not g2.verify_chain(expected_head=head, expected_len=n)
 
 
 def test_mission_only_allow_reaches_twin():

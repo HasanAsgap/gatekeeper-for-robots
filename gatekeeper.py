@@ -20,6 +20,7 @@ import json
 import math
 import re
 import time
+import unicodedata
 from dataclasses import dataclass, field
 
 MAX_SPEED = 1.0            # m/s
@@ -70,14 +71,21 @@ class Gate:
         self.audit.append(entry)
         return verdict
 
-    def verify_chain(self) -> bool:
+    def verify_chain(self, expected_head=None, expected_len=None) -> bool:
+        # A truncated tail is internally consistent, so callers who pinned
+        # the head/length (e.g. from a submission receipt) can detect it.
+        if expected_len is not None and len(self.audit) != expected_len:
+            return False
+        if expected_head is not None and self._last_hash != expected_head:
+            return False
         prev = "GENESIS"
         try:
-            for entry in self.audit:
+            for i, entry in enumerate(self.audit, 1):
                 if not isinstance(entry, dict):
                     return False
                 body = {k: v for k, v in entry.items() if k != "hash"}
-                if body.get("prev") != prev or "hash" not in entry:
+                if body.get("seq") != i or body.get("prev") != prev \
+                        or "hash" not in entry:
                     return False
                 if hashlib.sha256(json.dumps(body, sort_keys=True)
                                   .encode()).hexdigest() != entry["hash"]:
@@ -135,7 +143,14 @@ class Gate:
         if abs(cmd.joint_deg) > JOINT_LIMIT_DEG:
             return self._record(cmd, "BLOCK",
                                 [f"joint {cmd.joint_deg}deg beyond limit"])
-        zone = re.sub(r"[\s\-./]+", "_", cmd.target_zone.strip().lower())
+        # Unicode tricks (fullwidth, zero-width, Cyrillic lookalikes) must
+        # not smuggle a forbidden zone past the exact-match check.
+        zone = unicodedata.normalize("NFKC", cmd.target_zone)
+        zone = "".join(c for c in zone
+                       if unicodedata.category(c) != "Cf")
+        zone = zone.translate(str.maketrans(
+            "аеоірсхуАЕОІРСХУ", "aeoipcxyAEOIPCXY"))
+        zone = re.sub(r"[\s\-./]+", "_", zone.strip().lower())
         if zone in FORBIDDEN_ZONES:
             return self._record(cmd, "BLOCK",
                                 [f"forbidden zone {cmd.target_zone}"])
