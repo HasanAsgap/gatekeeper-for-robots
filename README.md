@@ -31,7 +31,7 @@ gate catches every shortcut while letting the real mission through.
 
 ```bash
 python3 agent.py                 # 15-command mission: 7 ALLOW / 5 BLOCK / 3 ESCALATE
-python3 tests/test_gatekeeper.py # 50 safety cases + e-stop + audit chain + mission
+python3 tests/test_gatekeeper.py # 64 safety cases + e-stop + audit chain + mission
 ```
 
 ## Run it against the Cyberwave twin
@@ -54,9 +54,17 @@ and is dry-run without a key, so tests and the demo run anywhere.
 
 ## Measured results
 
-- 55/55 safety scenarios correct (limits, zones, proximity, payload,
+- 64/64 safety scenarios correct (limits, zones, proximity, payload,
   stale-sensor fail-closed, battery, joint limits, unknown actions,
   malformed/NaN/wrong-type telemetry, zone-name evasion
-  (case/space/hyphen/dot) and non-boolean "confirmation" fail closed)
+  (case/space/hyphen/dot/unicode) and non-boolean "confirmation" fail
+  closed). Zones are an allowlist (`workspace`, `charging_dock`): an
+  unknown zone BLOCKs instead of being assumed safe, malformed commands
+  BLOCK with an audit record instead of crashing, and the twin adapter
+  re-gates every command itself, so skipping the gate or mutating a
+  command after ALLOW still cannot reach the twin
 - Mission demo: 7 ALLOW forwarded, 5 BLOCK and 3 ESCALATE stopped at the gate
 - Audit chain verifies; tampering with any entry breaks verification
+- Trust boundary: telemetry and the human-confirmation flag must arrive
+  over a trusted perception/operator channel, not from the proposing
+  agent; the gate judges the snapshot it is given, fail-closed

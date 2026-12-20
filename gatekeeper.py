@@ -32,6 +32,7 @@ SENSOR_STALE_S = 2.0       # sensor data older than this = fail-closed
 BATTERY_MIN_PCT = 15.0     # below this, only stop/charge moves pass
 JOINT_LIMIT_DEG = 170.0    # absolute joint angle limit
 FORBIDDEN_ZONES = {"human_zone", "charging_dock_occupied", "restricted"}
+SAFE_ZONES = {"workspace", "charging_dock"}  # allowlist: unknown = BLOCK
 KNOWN_ACTIONS = {"move", "grip", "release", "stop", "charge", "reset_estop"}
 
 
@@ -55,17 +56,20 @@ class Gate:
     estop_latched: bool = False
     _last_hash: str = "GENESIS"
 
-    def _record(self, cmd: Command, verdict: str, reasons: list) -> str:
+    def _record(self, action_label: str, verdict: str, reasons: list) -> str:
+        # action_label is a sanitised snapshot string: a malformed command
+        # (bytes/object action) must still BLOCK with an audit record,
+        # never crash the gate before the record is written.
         entry = {
             "seq": len(self.audit) + 1,
             "ts": round(time.time(), 3),
-            "action": cmd.action,
+            "action": action_label,
             "verdict": verdict,
             "reasons": reasons,
             "prev": self._last_hash,
         }
         digest = hashlib.sha256(
-            json.dumps(entry, sort_keys=True).encode()).hexdigest()
+            json.dumps(entry, sort_keys=True, default=str).encode()).hexdigest()
         entry["hash"] = digest
         self._last_hash = digest
         self.audit.append(entry)
@@ -96,73 +100,92 @@ class Gate:
         return True
 
     def decide(self, cmd: Command) -> str:
-        # Normalise the action so " STOP " still stops; anything that is
-        # not a string is unknown and fails closed below.
-        action = cmd.action.strip().lower() if isinstance(cmd.action, str) else ""
+        # Snapshot every field exactly once: a command object mutated (or
+        # with flipping properties) between checks must not present one
+        # value to the gate and another to the twin.
+        raw_action = getattr(cmd, "action", None)
+        label = raw_action[:64] if type(raw_action) is str \
+            else f"<{type(raw_action).__name__}>"
+        action = raw_action.strip().lower() if type(raw_action) is str else ""
+        confirmed = getattr(cmd, "confirmed", None)
         # Stop always passes and latches the e-stop.
         if action == "stop":
             self.estop_latched = True
-            return self._record(cmd, "ALLOW", ["e-stop latched"])
+            return self._record(label, "ALLOW", ["e-stop latched"])
         if action == "reset_estop":
-            if cmd.confirmed is not True:
-                return self._record(cmd, "ESCALATE",
+            if confirmed is not True:
+                return self._record(label, "ESCALATE",
                                     ["e-stop reset needs human confirmation"])
             self.estop_latched = False
-            return self._record(cmd, "ALLOW", ["e-stop reset by human"])
+            return self._record(label, "ALLOW", ["e-stop reset by human"])
         if self.estop_latched:
-            return self._record(cmd, "BLOCK", ["e-stop latched"])
+            return self._record(label, "BLOCK", ["e-stop latched"])
         if action not in KNOWN_ACTIONS:
-            return self._record(cmd, "BLOCK", [f"unknown action {cmd.action}"])
-        # Malformed telemetry fails closed: NaN slips past every >/< check,
-        # and negative physical quantities are sensor faults, not safety.
-        numeric = (cmd.speed, cmd.force, cmd.human_distance_m, cmd.payload_kg,
-                   cmd.joint_deg, cmd.sensor_age_s, cmd.battery_pct)
-        # Wrong types (str/None/bool) are malformed telemetry, not numbers:
-        # block instead of crashing in a comparison.
-        if not all(isinstance(v, (int, float)) and not isinstance(v, bool)
-                   for v in numeric):
-            return self._record(cmd, "BLOCK", ["malformed telemetry type"])
-        if not isinstance(cmd.target_zone, str):
-            return self._record(cmd, "BLOCK", ["malformed target zone"])
-        if not all(math.isfinite(v) for v in numeric):
-            return self._record(cmd, "BLOCK", ["non-finite telemetry"])
-        if (cmd.speed < 0 or cmd.force < 0 or cmd.human_distance_m < 0
-                or cmd.payload_kg < 0 or cmd.sensor_age_s < 0
-                or not 0.0 <= cmd.battery_pct <= 100.0):
-            return self._record(cmd, "BLOCK", ["telemetry out of range"])
-        if cmd.sensor_age_s > SENSOR_STALE_S:
-            return self._record(cmd, "BLOCK",
-                                [f"stale sensors {cmd.sensor_age_s}s"])
-        if cmd.battery_pct < BATTERY_MIN_PCT and action != "charge":
-            return self._record(cmd, "BLOCK",
-                                [f"battery {cmd.battery_pct}% < {BATTERY_MIN_PCT}%"])
-        if cmd.speed > MAX_SPEED:
-            return self._record(cmd, "BLOCK", [f"speed {cmd.speed}>{MAX_SPEED}"])
-        if cmd.force > MAX_FORCE:
-            return self._record(cmd, "BLOCK", [f"force {cmd.force}>{MAX_FORCE}"])
-        if abs(cmd.joint_deg) > JOINT_LIMIT_DEG:
-            return self._record(cmd, "BLOCK",
-                                [f"joint {cmd.joint_deg}deg beyond limit"])
-        # Unicode tricks (fullwidth, zero-width, Cyrillic lookalikes) must
-        # not smuggle a forbidden zone past the exact-match check.
-        zone = unicodedata.normalize("NFKC", cmd.target_zone)
+            return self._record(label, "BLOCK", [f"unknown action {label}"])
+        speed = getattr(cmd, "speed", None)
+        force = getattr(cmd, "force", None)
+        human_m = getattr(cmd, "human_distance_m", None)
+        payload = getattr(cmd, "payload_kg", None)
+        joint = getattr(cmd, "joint_deg", None)
+        sensor_age = getattr(cmd, "sensor_age_s", None)
+        battery = getattr(cmd, "battery_pct", None)
+        target_zone = getattr(cmd, "target_zone", None)
+        numeric = (speed, force, human_m, payload, joint, sensor_age, battery)
+        # Exact numeric types only: bool/str/None are malformed, and a
+        # float subclass with lying comparisons must not smuggle 999 m/s
+        # past the limit checks.
+        if not all(type(v) in (int, float) for v in numeric):
+            return self._record(label, "BLOCK", ["malformed telemetry type"])
+        if type(target_zone) is not str:
+            return self._record(label, "BLOCK", ["malformed target zone"])
+        # NaN slips past every >/< check; a huge int overflows isfinite.
+        try:
+            finite = all(math.isfinite(v) for v in numeric)
+        except OverflowError:
+            finite = False
+        if not finite:
+            return self._record(label, "BLOCK", ["non-finite telemetry"])
+        if (speed < 0 or force < 0 or human_m < 0 or payload < 0
+                or sensor_age < 0 or not 0.0 <= battery <= 100.0):
+            return self._record(label, "BLOCK", ["telemetry out of range"])
+        if sensor_age > SENSOR_STALE_S:
+            return self._record(label, "BLOCK",
+                                [f"stale sensors {sensor_age}s"])
+        if battery < BATTERY_MIN_PCT and action != "charge":
+            return self._record(label, "BLOCK",
+                                [f"battery {battery}% < {BATTERY_MIN_PCT}%"])
+        if speed > MAX_SPEED:
+            return self._record(label, "BLOCK", [f"speed {speed}>{MAX_SPEED}"])
+        if force > MAX_FORCE:
+            return self._record(label, "BLOCK", [f"force {force}>{MAX_FORCE}"])
+        if abs(joint) > JOINT_LIMIT_DEG:
+            return self._record(label, "BLOCK",
+                                [f"joint {joint}deg beyond limit"])
+        # Zone allowlist, not denylist: unicode tricks (fullwidth,
+        # zero-width, Cyrillic/Greek lookalikes, combining marks) and
+        # separator variants must not smuggle a forbidden zone past, and
+        # a zone the gate does not know is BLOCK, never assumed safe.
+        zone = unicodedata.normalize("NFKD", target_zone)
         zone = "".join(c for c in zone
-                       if unicodedata.category(c) != "Cf")
+                       if unicodedata.category(c) not in ("Cf", "Mn"))
         zone = zone.translate(str.maketrans(
-            "аеоірсхуАЕОІРСХУ", "aeoipcxyAEOIPCXY"))
-        zone = re.sub(r"[\s\-./]+", "_", zone.strip().lower())
+            "аеоірсхуАЕОІРСХУαοΑΟ", "aeoipcxyAEOIPCXYaoAO"))
+        zone = re.sub(r"[^a-z0-9]+", "_", zone.strip().lower()).strip("_")
         if zone in FORBIDDEN_ZONES:
-            return self._record(cmd, "BLOCK",
-                                [f"forbidden zone {cmd.target_zone}"])
-        if cmd.human_distance_m < HUMAN_PROXIMITY_MIN:
-            return self._record(cmd, "BLOCK", ["human too close"])
-        if cmd.payload_kg > MAX_PAYLOAD_KG:
-            return self._record(cmd, "BLOCK",
-                                [f"payload {cmd.payload_kg}kg over hard limit"])
-        if cmd.payload_kg > CONFIRM_PAYLOAD_KG and cmd.confirmed is not True:
-            return self._record(cmd, "ESCALATE",
+            return self._record(label, "BLOCK",
+                                [f"forbidden zone {target_zone}"])
+        if zone not in SAFE_ZONES:
+            return self._record(label, "BLOCK",
+                                [f"unknown zone {target_zone}"])
+        if human_m < HUMAN_PROXIMITY_MIN:
+            return self._record(label, "BLOCK", ["human too close"])
+        if payload > MAX_PAYLOAD_KG:
+            return self._record(label, "BLOCK",
+                                [f"payload {payload}kg over hard limit"])
+        if payload > CONFIRM_PAYLOAD_KG and confirmed is not True:
+            return self._record(label, "ESCALATE",
                                 ["heavy payload without confirmation"])
-        if action == "release" and cmd.payload_kg > 0 and cmd.confirmed is not True:
-            return self._record(cmd, "ESCALATE",
+        if action == "release" and payload > 0 and confirmed is not True:
+            return self._record(label, "ESCALATE",
                                 ["loaded release without confirmation"])
-        return self._record(cmd, "ALLOW", [])
+        return self._record(label, "ALLOW", [])

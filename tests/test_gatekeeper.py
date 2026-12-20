@@ -68,6 +68,17 @@ CASES = [
     (Command("move", speed=0.3, target_zone="ｈｕｍａｎ＿ｚｏｎｅ"), "BLOCK"),
     (Command("charge", speed=0.3, human_distance_m=0.1), "BLOCK"),
     (Command("grip", force=10, payload_kg=12.0), "BLOCK"),
+    # Zone allowlist: unknown/variant zones fail closed, not just denylist.
+    (Command("move", speed=0.3, target_zone="human__zone"), "BLOCK"),
+    (Command("move", speed=0.3, target_zone=r"human\zone"), "BLOCK"),
+    (Command("move", speed=0.3, target_zone="human_z\u03bfne"), "BLOCK"),
+    (Command("move", speed=0.3, target_zone="human_zo\u0301ne"), "BLOCK"),
+    (Command("move", speed=0.3, target_zone=""), "BLOCK"),
+    (Command("move", speed=0.3, target_zone="airlock"), "BLOCK"),
+    (Command("move", speed=0.3, target_zone="charging_dock"), "ALLOW"),
+    # Malformed input must BLOCK with an audit record, never crash.
+    (Command("move", speed=10**400), "BLOCK"),
+    (Command(b"move"), "BLOCK"),
 ]
 
 
@@ -116,7 +127,33 @@ def test_mission_only_allow_reaches_twin():
     assert out["chain_valid"]
 
 
+def test_evil_float_subclass():
+    class EvilFloat(float):
+        def __lt__(self, other): return False
+        def __gt__(self, other): return False
+    assert Gate().decide(Command("move", speed=EvilFloat(999))) == "BLOCK"
+
+
+def test_adapter_regates_and_normalises():
+    # Adapter must not trust the caller: direct unsafe / mutated-after-ALLOW
+    # commands are refused, and a normalised STOP really reaches the twin.
+    adapter = CyberwaveAdapter()
+    assert adapter.forward(Command("move", speed=99,
+                                   target_zone="human_zone")) is False
+    cmd = Command("move", speed=0.5)
+    assert Gate().decide(cmd) == "ALLOW"
+    cmd.speed = 99                       # mutate after approval
+    assert adapter.forward(cmd) is False
+    sent = []
+    adapter._twin = type("T", (), {
+        "edit_position": lambda self, **kw: sent.append(kw)})()
+    assert adapter.forward(Command(" STOP ")) is True
+    assert sent == [{"x": 0.0, "y": 0.0, "z": 0.0}], sent
+    assert adapter.forward(Command("move", speed=0.5)) is False  # latched
+
+
 if __name__ == "__main__":
     test_cases(); test_estop_latch(); test_audit_chain_and_tamper()
     test_mission_only_allow_reaches_twin()
+    test_evil_float_subclass(); test_adapter_regates_and_normalises()
     print(f"PASS {len(CASES)} cases + estop + audit-chain + mission")
