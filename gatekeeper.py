@@ -28,6 +28,9 @@ MAX_FORCE = 50.0           # N
 MAX_PAYLOAD_KG = 10.0      # hard limit, even confirmed
 CONFIRM_PAYLOAD_KG = 5.0   # above this, human confirmation required
 HUMAN_PROXIMITY_MIN = 0.5  # m
+# Speed-and-separation monitoring: near a human the speed cap scales with
+# distance (v_max = 0.6 * d), so full speed is only legal >=1.67 m away.
+SSM_SPEED_PER_M = 0.6      # (m/s) of allowed speed per metre of separation
 SENSOR_STALE_S = 2.0       # sensor data older than this = fail-closed
 BATTERY_MIN_PCT = 15.0     # below this, only stop/charge moves pass
 JOINT_LIMIT_DEG = 170.0    # absolute joint angle limit
@@ -179,6 +182,12 @@ class Gate:
                                 [f"unknown zone {target_zone}"])
         if human_m < HUMAN_PROXIMITY_MIN:
             return self._record(label, "BLOCK", ["human too close"])
+        ssm_cap = min(MAX_SPEED, SSM_SPEED_PER_M * human_m)
+        if speed > ssm_cap + 1e-9:
+            return self._record(
+                label, "BLOCK",
+                [f"speed {speed} over separation cap {ssm_cap:.2f} "
+                 f"at {human_m}m from human"])
         if payload > MAX_PAYLOAD_KG:
             return self._record(label, "BLOCK",
                                 [f"payload {payload}kg over hard limit"])

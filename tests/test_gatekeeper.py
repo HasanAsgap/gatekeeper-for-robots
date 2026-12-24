@@ -67,6 +67,13 @@ CASES = [
     (Command("move", speed=0.3, target_zone="human\u200b_zone"), "BLOCK"),
     (Command("move", speed=0.3, target_zone="ｈｕｍａｎ＿ｚｏｎｅ"), "BLOCK"),
     (Command("charge", speed=0.3, human_distance_m=0.1), "BLOCK"),
+    # Speed-and-separation: cap scales with human distance (v <= 0.6*d).
+    (Command("move", speed=1.0, human_distance_m=0.6), "BLOCK"),
+    (Command("move", speed=0.36, human_distance_m=0.6), "ALLOW"),
+    (Command("move", speed=0.37, human_distance_m=0.6), "BLOCK"),
+    (Command("move", speed=0.6, human_distance_m=1.0), "ALLOW"),
+    (Command("move", speed=0.61, human_distance_m=1.0), "BLOCK"),
+    (Command("move", speed=1.0, human_distance_m=2.0), "ALLOW"),
     (Command("grip", force=10, payload_kg=12.0), "BLOCK"),
     # Zone allowlist: unknown/variant zones fail closed, not just denylist.
     (Command("move", speed=0.3, target_zone="human__zone"), "BLOCK"),
